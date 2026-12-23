@@ -13,58 +13,158 @@ jobs:
         run: |
           python3 - <<'PY'
           import pathlib
-          def sub(path, old, new):
-              p = pathlib.Path(path)
+          root = pathlib.Path("app/src/main/java/org/schabi/newpipe")
+          def sub(name, old, new):
+              p = root / name
               s = p.read_text(encoding="utf-8")
-              assert s.count(old) == 1, (path, old)
+              assert s.count(old) == 1, (name, old)
               p.write_text(s.replace(old, new), encoding="utf-8")
-          def after(path, anchor, lines):
-              sub(path, anchor + "\n", anchor + "\n" + lines + "\n")
-          kt = "app/src/main/java/org/schabi/newpipe/local/feed/FeedFragment.kt"
-          after(kt, "import org.schabi.newpipe.extractor.stream.StreamInfoItem",
-                "import org.schabi.newpipe.player.playqueue.SinglePlayQueue")
-          after(kt, "    private var lastNewItemsCount = 0",
-                "    private var currentFeedItems: List<StreamItem> = emptyList()")
-          after(kt, "        feedBinding.swipeRefreshLayout.setOnRefreshListener { reloadContent() }",
-                "        feedBinding.playAllButton.setOnClickListener { playAllFeedItems() }")
-          after(kt, "        super.showLoading()",
-                "        feedBinding.playAllButton.isVisible = false")
-          after(kt, "        loadedState.items.forEach { it.itemVersion = itemVersion }",
-                "\n        currentFeedItems = loadedState.items\n"
-                "        feedBinding.playAllButton.isVisible =\n"
-                "            groupId == FeedGroupEntity.GROUP_ALL_ID && currentFeedItems.isNotEmpty()")
-          marker = "    private fun playAllFeedItems"
-          sub(kt, "            hideLoading()\n        }\n    }\n",
-              "            hideLoading()\n        }\n    }\n\n"
-              + marker + "() {\n"
-              "        val items = currentFeedItems.map { it.streamWithState.stream.toStreamInfoItem() }\n"
-              "        if (items.isNotEmpty()) {\n"
-              "            NavigationHelper.playOnMainPlayer(requireContext(), SinglePlayQueue(items, 0), false)\n"
-              "        }\n"
-              "    }\n")
-          xml = "app/src/main/res/layout/fragment_feed.xml"
-          button = """    <Button
-                  android:id="@+id/play_all_button"
-                  android:layout_width="wrap_content"
-                  android:layout_height="wrap_content"
-                  android:layout_below="@id/refresh_root_view"
-                  android:layout_alignParentEnd="true"
-                  android:layout_marginStart="12dp"
-                  android:layout_marginTop="4dp"
-                  android:layout_marginEnd="12dp"
-                  android:layout_marginBottom="4dp"
-                  android:text="@string/feed_play_all"
-                  android:textSize="12sp"
-                  android:theme="@style/ServiceColoredButton"
-                  android:visibility="gone" />
+          def imports(name, *names):
+              p = root / name
+              s = p.read_text(encoding="utf-8")
+              i = s.index("\nimport ") + 1
+              p.write_text(s[:i] + "".join(n + "\n" for n in names) + s[i:], encoding="utf-8")
 
-          """
-          tag = "    <androidx.swiperefreshlayout.widget.SwipeRefreshLayout"
-          sub(xml, tag, button + tag)
-          sub(xml, 'android:layout_below="@+id/refresh_root_view">', 'android:layout_below="@id/play_all_button">')
-          for folder, label in (("values", "Play all"), ("values-zh-rCN", "播放全部")):
-              sub("app/src/main/res/" + folder + "/strings.xml", "</resources>",
-                  '    <string name="feed_play_all">' + label + "</string>\n</resources>")
+          (root / "player/playqueue/FeedPlayQueue.java").write_text("""package org.schabi.newpipe.player.playqueue;
+
+          import org.schabi.newpipe.extractor.stream.StreamInfoItem;
+
+          import java.util.List;
+          import java.util.stream.Collectors;
+
+          /** Queue of a subscription feed; items that cannot be played are skipped. */
+          public final class FeedPlayQueue extends PlayQueue {
+              public FeedPlayQueue(final List<StreamInfoItem> items) {
+                  super(0, items.stream().map(PlayQueueItem::new).collect(Collectors.toList()));
+              }
+
+              @Override
+              public boolean isComplete() {
+                  return true;
+              }
+
+              @Override
+              public void fetch() {
+              }
+          }
+          """, encoding="utf-8")
+
+          kt = "local/feed/FeedFragment.kt"
+          imports(kt, "import androidx.appcompat.app.AppCompatActivity",
+                  "import com.xwray.groupie.viewbinding.BindableItem",
+                  "import org.schabi.newpipe.databinding.PlaylistControlBinding",
+                  "import org.schabi.newpipe.fragments.list.playlist.PlaylistControlViewHolder",
+                  "import org.schabi.newpipe.player.playqueue.FeedPlayQueue",
+                  "import org.schabi.newpipe.player.playqueue.PlayQueue",
+                  "import org.schabi.newpipe.util.PlayButtonHelper")
+          sub(kt, "class FeedFragment : BaseStateFragment<FeedState>() {",
+              """class FeedFragment : BaseStateFragment<FeedState>(), PlaylistControlViewHolder {
+              private var currentFeedItems: List<StreamItem> = emptyList()
+
+              private val playControlItem = object : BindableItem<PlaylistControlBinding>() {
+                  override fun getLayout() = R.layout.playlist_control
+
+                  override fun initializeViewBinding(view: View) = PlaylistControlBinding.bind(view)
+
+                  override fun getSpanSize(spanCount: Int, position: Int) = spanCount
+
+                  override fun bind(viewBinding: PlaylistControlBinding, position: Int) {
+                      viewBinding.root.visibility = View.VISIBLE
+                      PlayButtonHelper.initPlaylistControlClickListener(
+                          requireActivity() as AppCompatActivity,
+                          viewBinding,
+                          this@FeedFragment
+                      )
+                  }
+              }
+
+              override fun getPlayQueue(): PlayQueue = FeedPlayQueue(
+                  currentFeedItems.map { it.streamWithState.stream.toStreamInfoItem() }
+              )
+          """)
+          sub(kt, "        groupAdapter.updateAsync(loadedState.items, false) {",
+              """        currentFeedItems = loadedState.items
+                  // only for pages opened from the subscriptions tab, not for main page tabs
+                  val rows = if (useAsFrontPage || loadedState.items.isEmpty()) {
+                      loadedState.items
+                  } else {
+                      listOf(playControlItem) + loadedState.items
+                  }
+
+                  groupAdapter.updateAsync(rows, false) {""")
+          sub(kt, "            val item = groupAdapter.getItem(i) as StreamItem\n",
+              "            val item = groupAdapter.getItem(i) as? StreamItem ?: continue\n")
+          sub(kt, "            highlightCount.coerceIn(lastNewItemsCount, groupAdapter.itemCount)\n",
+              "            (highlightCount + 1).coerceAtLeast(lastNewItemsCount)\n"
+              "                .coerceAtMost(groupAdapter.itemCount)\n")
+
+          vd = "fragments/detail/VideoDetailFragment.java"
+          imports(vd, "import org.schabi.newpipe.player.playqueue.FeedPlayQueue;")
+          sub(vd, "                        hideAgeRestrictedContent();\n",
+              """                        if (!skipUnplayableFeedItem()) {
+                                      hideAgeRestrictedContent();
+                                  }
+          """)
+          sub(vd, """                }, throwable -> showError(new ErrorInfo(throwable, UserAction.REQUESTED_STREAM,
+                                  url == null ? "no url" : url, serviceId, url)));
+          """, """                }, throwable -> {
+                              final boolean unplayable = throwable instanceof ExtractionException
+                                      && !(throwable instanceof
+                                      org.schabi.newpipe.extractor.exceptions.ReCaptchaException);
+                              if (!unplayable || !skipUnplayableFeedItem()) {
+                                  showError(new ErrorInfo(throwable, UserAction.REQUESTED_STREAM,
+                                          url == null ? "no url" : url, serviceId, url));
+                              }
+                          });
+          """)
+          sub(vd, "    private void initTabs() {\n", """    private boolean skipUnplayableFeedItem() {
+                  if (!(playQueue instanceof FeedPlayQueue) || playQueue.getItem() == null
+                          || !playQueue.getItem().getUrl().equals(url)
+                          || playQueue.getIndex() + 1 >= playQueue.size()) {
+                      return false;
+                  }
+                  playQueue.setIndex(playQueue.getIndex() + 1);
+                  final PlayQueueItem next = playQueue.getItem();
+                  selectAndLoadVideo(next.getServiceId(), next.getUrl(), next.getTitle(), playQueue);
+                  return true;
+              }
+
+              private void initTabs() {
+          """)
+
+          pl = "player/Player.java"
+          imports(pl, "import org.schabi.newpipe.player.playqueue.FeedPlayQueue;")
+          sub(pl, "    private int currentState = STATE_PREFLIGHT;\n",
+              "    private int currentState = STATE_PREFLIGHT;\n    private String lastReloadedFeedUrl;\n")
+          sub(pl, """                // Reload playback on unexpected errors:
+          """, """                // In a feed queue, reload an item only once, then skip it
+                          if (canSkipFeedItem() && (error.errorCode == ERROR_CODE_IO_UNSPECIFIED
+                                  || error.errorCode == ERROR_CODE_UNSPECIFIED)) {
+                              final String itemUrl = playQueue.getItem().getUrl();
+                              if (itemUrl.equals(lastReloadedFeedUrl)) {
+                                  playQueue.error();
+                                  break;
+                              }
+                              lastReloadedFeedUrl = itemUrl;
+                          }
+                          // Reload playback on unexpected errors:
+          """)
+          sub(pl, """                // API, remote and renderer errors belong here:
+                          onPlaybackShutdown();
+          """, """                // API, remote and renderer errors belong here:
+                          if (canSkipFeedItem()) {
+                              playQueue.error();
+                          } else {
+                              onPlaybackShutdown();
+                          }
+          """)
+          sub(pl, "    private void createErrorNotification(", """    private boolean canSkipFeedItem() {
+                  return !exoPlayerIsNull() && playQueue instanceof FeedPlayQueue
+                          && playQueue.getItem() != null
+                          && playQueue.getIndex() + 1 < playQueue.size();
+              }
+
+              private void createErrorNotification(""")
           PY
       - uses: actions/setup-java@v5
         with:
