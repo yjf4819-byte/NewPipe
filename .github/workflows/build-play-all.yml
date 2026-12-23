@@ -7,6 +7,8 @@ permissions:
 jobs:
   build:
     runs-on: ubuntu-latest
+    env:
+      ANDROID_USER_HOME: /home/runner/.android
     steps:
       - uses: actions/checkout@v6
       - name: Apply play-all change
@@ -84,8 +86,8 @@ jobs:
           """)
           sub(kt, "        groupAdapter.updateAsync(loadedState.items, false) {",
               """        currentFeedItems = loadedState.items
-                  // only for pages opened from the subscriptions tab, not for main page tabs
-                  val rows = if (useAsFrontPage || loadedState.items.isEmpty()) {
+                  // play controls as the first row of the list
+                  val rows = if (loadedState.items.isEmpty()) {
                       loadedState.items
                   } else {
                       listOf(playControlItem) + loadedState.items
@@ -171,9 +173,15 @@ jobs:
           java-version: 21
           distribution: temurin
           cache: gradle
+      - uses: actions/cache@v5
+        with:
+          path: /home/runner/.android/debug.keystore
+          key: debug-keystore-v1
       - name: Build APK
         run: ./gradlew assembleContinuous --stacktrace -DskipFormatKtlint
       - uses: actions/upload-artifact@v7
         with:
           name: app
           path: app/build/outputs/apk/continuous/*.apk
+      - name: Check signing key location
+        run: test -f /home/runner/.android/debug.keystore
