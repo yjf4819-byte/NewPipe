@@ -1,0 +1,79 @@
+name: Build play-all APK
+on:
+  push:
+    branches: [play-all]
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - name: Apply play-all change
+        run: |
+          python3 - <<'PY'
+          import pathlib
+          def sub(path, old, new):
+              p = pathlib.Path(path)
+              s = p.read_text(encoding="utf-8")
+              assert s.count(old) == 1, (path, old)
+              p.write_text(s.replace(old, new), encoding="utf-8")
+          def after(path, anchor, lines):
+              sub(path, anchor + "\n", anchor + "\n" + lines + "\n")
+          kt = "app/src/main/java/org/schabi/newpipe/local/feed/FeedFragment.kt"
+          after(kt, "import org.schabi.newpipe.extractor.stream.StreamInfoItem",
+                "import org.schabi.newpipe.player.playqueue.SinglePlayQueue")
+          after(kt, "    private var lastNewItemsCount = 0",
+                "    private var currentFeedItems: List<StreamItem> = emptyList()")
+          after(kt, "        feedBinding.swipeRefreshLayout.setOnRefreshListener { reloadContent() }",
+                "        feedBinding.playAllButton.setOnClickListener { playAllFeedItems() }")
+          after(kt, "        super.showLoading()",
+                "        feedBinding.playAllButton.isVisible = false")
+          after(kt, "        loadedState.items.forEach { it.itemVersion = itemVersion }",
+                "\n        currentFeedItems = loadedState.items\n"
+                "        feedBinding.playAllButton.isVisible =\n"
+                "            groupId == FeedGroupEntity.GROUP_ALL_ID && currentFeedItems.isNotEmpty()")
+          marker = "    private fun playAllFeedItems"
+          sub(kt, "            hideLoading()\n        }\n    }\n",
+              "            hideLoading()\n        }\n    }\n\n"
+              + marker + "() {\n"
+              "        val items = currentFeedItems.map { it.streamWithState.stream.toStreamInfoItem() }\n"
+              "        if (items.isNotEmpty()) {\n"
+              "            NavigationHelper.playOnMainPlayer(requireContext(), SinglePlayQueue(items, 0), false)\n"
+              "        }\n"
+              "    }\n")
+          xml = "app/src/main/res/layout/fragment_feed.xml"
+          button = """    <Button
+                  android:id="@+id/play_all_button"
+                  android:layout_width="wrap_content"
+                  android:layout_height="wrap_content"
+                  android:layout_below="@id/refresh_root_view"
+                  android:layout_alignParentEnd="true"
+                  android:layout_marginStart="12dp"
+                  android:layout_marginTop="4dp"
+                  android:layout_marginEnd="12dp"
+                  android:layout_marginBottom="4dp"
+                  android:text="@string/feed_play_all"
+                  android:textSize="12sp"
+                  android:theme="@style/ServiceColoredButton"
+                  android:visibility="gone" />
+
+          """
+          tag = "    <androidx.swiperefreshlayout.widget.SwipeRefreshLayout"
+          sub(xml, tag, button + tag)
+          sub(xml, 'android:layout_below="@+id/refresh_root_view">', 'android:layout_below="@id/play_all_button">')
+          for folder, label in (("values", "Play all"), ("values-zh-rCN", "播放全部")):
+              sub("app/src/main/res/" + folder + "/strings.xml", "</resources>",
+                  '    <string name="feed_play_all">' + label + "</string>\n</resources>")
+          PY
+      - uses: actions/setup-java@v5
+        with:
+          java-version: 21
+          distribution: temurin
+          cache: gradle
+      - name: Build APK
+        run: ./gradlew assembleContinuous --stacktrace -DskipFormatKtlint
+      - uses: actions/upload-artifact@v7
+        with:
+          name: app
+          path: app/build/outputs/apk/continuous/*.apk
